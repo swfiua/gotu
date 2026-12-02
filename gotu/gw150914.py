@@ -226,7 +226,7 @@ chirp =  28.6 * u.M_sun
 distance = 430 * u.Mpc
 
 
-def read_csv(infile):
+def read_csv(infile, sniff=218):
 
     line = infile.readline()
     
@@ -234,14 +234,15 @@ def read_csv(infile):
 
     reader = csv.DictReader(infile, fieldnames=fields)
 
-    # skip first line
-    reader.__next__()
+    # skip first line ?? why ??
+    # reader.__next__()
 
     data = [x for x in reader]
-    
+
+    print(fields[:4])
     spell = magic.Spell(keys=fields)
 
-    spell.find_casts(data, sniff=218)
+    spell.find_casts(data, sniff=sniff)
     print(spell.casts)
     print(len(data))
     yield from spell.spell(data)

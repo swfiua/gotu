@@ -278,6 +278,9 @@ from astropy import table
 from mpmath import mp, mpf
 mp.dps = 50
 
+from fitburst.utilities.bases import ReaderBaseClass
+import h5py
+
 import argparse
 
 def find_r(galaxy, tdash, utest=-5., factor=1000):
@@ -508,11 +511,14 @@ class Bilbo(magic.Ball):
         self.conversion_function = None
         self.result_class = None
 
+        self.showparms = False
+
         super().__init__()
 
 
     def load_ifos(self):
-        """ Load the list of observations """
+        """ Load the data base on the list of detectors """
+        print('LOADING IFOS')
         logger = bilby.core.utils.logger
         args = self.args
 
@@ -582,7 +588,9 @@ class Bilbo(magic.Ball):
 
     async def start(self):
 
+        print('running start')
         self.ifo_list = self.load_ifos()
+        print('ifos:', self.ifo_list)
         if not hasattr(self, 'priors'):
             self.priors = self.load_priors()
 
@@ -972,8 +980,11 @@ class Bilbo(magic.Ball):
                 ax.set_title(key)
                 ax.show()
 
-            parms = self.waveform_generator._format_parameters(parms)
-            self.put_nowait(sorted(parms.items()), 'help')
+            ax.meta.update(parms)
+            if self.showparms:
+                parms = self.waveform_generator._format_parameters(parms)
+                self.put_nowait(sorted(parms.items()), 'help')
+                
             await magic.sleep(self.sleep)
 
     def sample_prior(self):
@@ -1148,6 +1159,34 @@ class Sam(Bilbo):
 
         return priors
 
+class ChimeReader(ReaderBaseClass):
+
+    def __init__(self, filename):
+        # initialise superclass
+        super().__init__()
+
+        self.duration = None
+        self.sampling_frequency = None
+        self.start_time = None
+        self.data = h5py.File(filename)
+
+    def load_data(self):
+        """
+        Loads data from file into memory; to be defined by inheriting DataReader
+        classes in backends/ subdirectory.
+
+        Notes
+        -----
+        This method must define the following:
+            self.data_full
+            self.data_weights
+            self.freqs
+            self.times
+            self.num_freq
+            self.num_time
+        """
+        self.data_full 
+        sys.exit("ERROR: load_data() must be defined for input data format!")
 
 class Frodo(Bilbo):
     """Fast Radio Bursts
@@ -1179,7 +1218,65 @@ class Frodo(Bilbo):
     Milky Way, so we can factor that out before fitting.
 
     """
-    pass
+    def __init__(self, args=None):
+
+        super().__init__(args)
+
+    def get_data(self, name, filename):
+
+        import requests
+        url = f'https://www.canfar.net/storage/vault/file/AstroDataCitationDOI/CISTI.CANFAR/25.0066/data/dynamic_spectra/data/{name}_stokesi_dynamic_spectrum.h5'
+
+        with filename.open('wb') as outfile:
+            outfile.write(requests.get(url).content)
+
+    def load_ifos(self):
+        """ Load the data base on the list of detectors
+
+        Have to figure out the details of the CHIME data.
+
+        For now, use fitburst 
+        """
+        #return [dict(name='CHIME')]
+        logger = bilby.core.utils.logger
+        args = self.args
+
+        label = args.label
+        outdir = args.outdir
+        
+        trigger_time = args.trigger_time or datasets.gps_time(label)
+
+        # Note you can get trigger times using the gwosc package, e.g.:
+        # > from gwosc import datasets
+        # > datasets.event_gps("GW150914")
+        detectors = ['CHIME']
+        maximum_frequency = 512
+        minimum_frequency = 20
+        roll_off = 0.4  # Roll off duration of tukey window in seconds, default is 0.4s
+        duration = args.duration  # Analysis segment duration
+        post_trigger_duration = args.post_trigger_duration  # Time between trigger time and end of segment
+        end_time = trigger_time + post_trigger_duration
+        start_time = end_time - duration
+
+        psd_duration = 32 * duration
+        psd_start_time = start_time - psd_duration
+        psd_end_time = start_time
+
+        form = '.hdf5'
+        ifo_list = []
+        for det in detectors:
+            filename = magic.Path(outdir, det + label + form)
+            logger.info(f"looking for {filename}")
+            if not filename.exists():
+                logger.info(f"Downloading analysis data for ifo {det} burst {label}")
+                data = self.get_data(label, filename)
+
+            ifo = ChimeReader(filename)
+            logger.info(f"Reading cached analysis data for ifo {det} burst {label}")
+
+            ifo_list.append(ifo)
+            
+        return ifo_list
 
 class Gandalf(Bilbo):
     """Wizard to estimate Bilbo parameters given GWOSC event parameters
@@ -1326,14 +1423,22 @@ if __name__ == '__main__':
     from .gw150914 import View, read_csv, transdict
     args = get_args()
 
+    name_field = 'name'
+    time_field = 'gps'
+    character = args.who.capitalize()
+
+    if character == 'Frodo':
+        name_field = 'tns_name'
+        time_field = 'mjd_inf'
+    
     if args.events:
-        data = list(read_csv(open(args.events)))
+        data = list(read_csv(open(args.events), sniff=1000))
         data = transdict(data)
         table = table.Table(data)
         for row in table:
-            if args.label in row['name']:
-                args.label = row['name']
-                args.trigger_time = row['gps']
+            if args.label in row[name_field]:
+                args.label = row[name_field]
+                args.trigger_time = row[time_field]
                 args.parameters = dict(row)
                 break
         print(args)
