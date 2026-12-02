@@ -115,7 +115,7 @@ from blume import farm as fm
 
 from gotu import spiral
 
-TABLE = 'gaiadr3.gaia_source'
+TABLE = 'gaiadr4.gaia_source'
 TABLE_SIZE=1811709771
 
 COLUMNS = ('source_id', 'random_index', 'b', 'l', 'ra', 'dec',
