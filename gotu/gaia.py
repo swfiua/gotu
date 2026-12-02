@@ -95,6 +95,8 @@ import argparse
 from collections import deque
 import time
 
+import requests
+
 from astropy.table import Table, vstack
 from astropy import coordinates
 from astropy import units as u, constants as c
@@ -115,12 +117,14 @@ from blume import farm as fm
 
 from gotu import spiral
 
+DR4="https://cdn.gea.esac.esa.int/Gaia/gdr4/GaiaSourceWithRv/"
+
 TABLE = 'gaiadr4.gaia_source'
 TABLE_SIZE=1811709771
 
-COLUMNS = ('source_id', 'random_index', 'b', 'l', 'ra', 'dec',
+COLUMNS = ['source_id', 'random_index', 'b', 'l', 'ra', 'dec',
            'parallax',
-           'pmra', 'pmdec', 'radial_velocity')
+           'pmra', 'pmdec', 'radial_velocity']
 
 FILENAME = 'radial_velocity2.fits'
 
@@ -313,12 +317,10 @@ class Star(Ball):
     
 class Milky(Ball):
 
-    def __init__(self, bunch=1, path='.'): 
+    def __init__(self, directory='_data_file_sizes.txt'): 
 
         super().__init__()
 
-        self.bunches = deque()
-        self.nbunch = bunch
         self.runs = 0
         self.clip = 25  # either side
         self.fudge = 2.
@@ -337,13 +339,11 @@ class Milky(Ball):
 
         self.galaxy_image = hp.PixelCounter()
 
-        path = Path(path)
-        for bunch in path.glob('bunch*.fits.gz'):
-            if bunch.exists():
-                self.bunches.append(bunch)
+        self.dirpath = Path(directory)
+        self.bunches = deque(load_directory(directory))
 
-            if len(self.bunches) == self.nbunch:
-                break
+        # add a random shuffle, so we get a random sample
+        magic.random.shuffle(self.bunches)
 
         # for simulating the Milky Way, use a spiral.Spiral
         self.milkyway = spiral.Spiral()
@@ -361,7 +361,19 @@ class Milky(Ball):
 
     def add_bunch(self):
 
-        table = Table.read(self.bunches[0])
+        from pyarrow import parquet
+        
+        bunch = self.bunches[0]
+        path = Path(self.dirpath.parent, bunch)
+        if not path.exists():
+            print('downloading data', path, DR4+bunch)
+            data = requests.get(DR4+bunch)
+            if not path.parent.exists():
+                path.parent.mkdir(parents=True)
+            with path.open('wb') as outfile:
+                print('saving size:', len(data.content))
+                outfile.write(data.content)
+        table = parquet.read_table(path, columns=COLUMNS)
         self.bunches.rotate()
         self.table = table
         return table
@@ -369,12 +381,12 @@ class Milky(Ball):
     def to_galactocentric(self):
 
         table = self.table
-        ra = table['ra']
-        dec = table['dec']
-        pmra = table['pmra']
-        pmdec = table['pmdec']
-        radial_velocity = table['radial_velocity']
-        dist = table['parallax'].to(u.parsec, equivalencies=u.parallax())
+        ra = table['ra'] * u.deg
+        dec = table['dec'].to_numpy() * u.deg 
+        pmra = table['pmra'].to_numpy() * u.mas/u.yr 
+        pmdec = table['pmdec'].to_numpy() * u.mas/u.yr
+        radial_velocity = table['radial_velocity'].to_numpy() * u.km/u.s
+        dist = (table['parallax'].to_numpy() * u.mas).to(u.parsec, equivalencies=u.parallax())
 
         coords = coordinates.ICRS(
             ra = ra, 
@@ -423,14 +435,6 @@ class Milky(Ball):
   
         table = self.add_bunch()
         
-
-        ra = table['ra']
-        dec = table['dec']
-        pmra = table['pmra']
-        pmdec = table['pmdec']
-        radial_velocity = table['radial_velocity']
-        dist = table['parallax'].to(u.parsec, equivalencies=u.parallax())
-
         # get galactocentric coords
         galcen = self.to_galactocentric()
 
@@ -443,7 +447,6 @@ class Milky(Ball):
         vtans = np.nan_to_num((xperps * vxs.value) + (yperps * vys.value))
         vrads = np.nan_to_num((yperps * vxs.value) + (-xperps * vys.value))
 
-        cdata = table['radial_velocity']
 
         rmin, rmax = self.tablecounts.minx, self.tablecounts.maxx
         mask = ((np.abs(table['b']) < 15.) &
@@ -467,9 +470,9 @@ class Milky(Ball):
         table = table or self.table
 
         sid = 'source_id'
-        if sid not in table.colnames:
+        if sid not in table.column_names:
             sid = sid.upper()
-        pixels = [gi.ix2pixel(xx >> 35) for xx in table[sid]]
+        pixels = [gi.ix2pixel(xx >> 35) for xx in table[sid].to_pylist()]
         gi.update(pixels,
                   weight=table['radial_velocity'])
         gi.update(pixels)
@@ -697,6 +700,15 @@ class Milky(Ball):
         ax.grid(True)
         ax.show()
 
+
+def load_directory(infile):
+
+    parquets = []
+    for row in open(infile):
+        parquets.append(row.split()[0])
+
+    return parquets
+
 async def run(args):
 
     if args.download:
@@ -708,7 +720,7 @@ async def run(args):
         get_samples(args.bunch, columns=columns, table=args.table)
         return
 
-    milky = Milky(args.bunch)
+    milky = Milky(args.directory)
 
     farm = fm.Farm()
     farm.add(milky)
@@ -722,6 +734,7 @@ if __name__ == '__main__':
 
     parser = argparse.ArgumentParser()
 
+    parser.add_argument('--directory', default='_data_file_sizes.txt')
     parser.add_argument('--bunch', type=int, default=1000)
     parser.add_argument('--topn', type=int, default=10)
     parser.add_argument('--download', action='store_true')
