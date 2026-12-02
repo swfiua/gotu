@@ -339,7 +339,6 @@ class Milky(Ball):
 
         self.galaxy_image = hp.PixelCounter()
 
-        self.dirpath = Path(directory)
         self.bunches = deque(load_directory(directory))
 
         # add a random shuffle, so we get a random sample
@@ -363,16 +362,18 @@ class Milky(Ball):
 
         from pyarrow import parquet
         
-        bunch = self.bunches[0]
-        path = Path(self.dirpath.parent, bunch)
-        if not path.exists():
-            print('downloading data', path, DR4+bunch)
-            data = requests.get(DR4+bunch)
+        path = self.bunches[0]
+
+        if path.exists():
+            print('using existing data for ', path)
+        else:
+            print('downloading data', path, DR4+str(path))
+            data = requests.get(DR4+str(path))
             if not path.parent.exists():
                 path.parent.mkdir(parents=True)
             with path.open('wb') as outfile:
-                print('saving size:', len(data.content))
                 outfile.write(data.content)
+                
         table = parquet.read_table(path, columns=COLUMNS)
         self.bunches.rotate()
         self.table = table
@@ -703,9 +704,12 @@ class Milky(Ball):
 
 def load_directory(infile):
 
+    
+    datadir = Path(infile).parent
     parquets = []
     for row in open(infile):
-        parquets.append(row.split()[0])
+        path = Path(datadir, row.split()[0])
+        parquets.append(path)
 
     return parquets
 
